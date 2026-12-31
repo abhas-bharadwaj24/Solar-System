@@ -7,9 +7,11 @@ import {
   type EarthCity,
   type PinnedLocation,
 } from "@/data/earthLocations";
+import { TOUR_STOPS, type TourActionKind } from "@/data/tour";
 import { SolarScene } from "@/scene/SolarScene";
 import { dateToDays, daysToDate } from "@/scene/orbits";
 import {
+  requestCameraPreset,
   requestFocusPin,
   requestRecenter,
   requestReset,
@@ -20,29 +22,16 @@ import {
 } from "@/scene/state";
 import { SearchBar } from "@/components/SearchBar";
 import { InfoPanel } from "@/components/InfoPanel";
+import { TourPanel } from "@/components/TourPanel";
 import { TimeBar } from "@/components/TimeBar";
 import { Controls } from "@/components/Controls";
 import { ChipRail } from "@/components/ChipRail";
 import { Welcome } from "@/components/Welcome";
 import { Icon } from "@/components/Icons";
+import { TravelHUD } from "@/components/TravelHUD";
+import { SwipePanel } from "@/components/SwipePanel";
 import { cn } from "@/utils/cn";
-
-const TOUR = [
-  "sun",
-  "mercury",
-  "venus",
-  "earth",
-  "moon",
-  "mars",
-  "belt",
-  "jupiter",
-  "saturn",
-  "uranus",
-  "neptune",
-  "kuiper",
-  "sirius",
-  "polaris",
-];
+import { planTravel, travel, type TravelPlan } from "@/scene/travel";
 
 const fmtDateTime = (d: Date, showSec: boolean) => {
   const dateStr = d.toLocaleDateString(undefined, {
@@ -111,6 +100,16 @@ function guessCityFromTimezone(): EarthCity {
   return WORLD_CITIES.find((x) => x.id === "city-london")!;
 }
 
+function cityToPin(city: EarthCity): PinnedLocation {
+  return {
+    name: city.name,
+    subtitle: `${city.country} · ${Math.abs(city.lat).toFixed(2)}°${city.lat >= 0 ? "N" : "S"}, ${Math.abs(city.lon).toFixed(2)}°${city.lon >= 0 ? "E" : "W"}`,
+    lat: city.lat,
+    lon: city.lon,
+    cityId: city.id,
+  };
+}
+
 export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showOrbits, setShowOrbits] = useState(true);
@@ -127,9 +126,13 @@ export default function App() {
   const [welcome, setWelcome] = useState(true);
   const [tour, setTour] = useState(false);
   const [tourIndex, setTourIndex] = useState(0);
+  const [tourAutoPlay, setTourAutoPlay] = useState(true);
+  const [tourFactsOpen, setTourFactsOpen] = useState(false);
   const [pinnedLocation, setPinnedLocation] = useState<PinnedLocation | null>(null);
   const [locating, setLocating] = useState(false);
   const [skyView, setSkyView] = useState(false);
+  const [journey, setJourney] = useState<TravelPlan | null>(null);
+  const [flyPickerOpen, setFlyPickerOpen] = useState(false);
 
   const entry: Entry | null = useMemo(
     () => bodyById(selectedId) ?? null,
@@ -150,6 +153,10 @@ export default function App() {
   }, [pinnedLocation]);
 
   useEffect(() => {
+    viewport.tourOrbit = tour && !journey && !skyView;
+  }, [tour, journey, skyView]);
+
+  useEffect(() => {
     const id = window.setInterval(
       () => setDateLabel(fmtDateTime(daysToDate(sim.days), live || speed < 1)),
       200,
@@ -157,21 +164,24 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [live, speed]);
 
-  // guided tour
+  // Interactive Guided Tour progression
   useEffect(() => {
     if (!tour) return;
     setSkyView(false);
-    setSelectedId(TOUR[tourIndex]);
+    setTourFactsOpen(false);
+    setSelectedId(TOUR_STOPS[tourIndex].id);
+    if (!tourAutoPlay) return;
     const id = window.setTimeout(() => {
-      setTourIndex((i) => (i + 1) % TOUR.length);
-    }, 15000);
+      setTourIndex((i) => (i + 1) % TOUR_STOPS.length);
+    }, 18000);
     return () => window.clearTimeout(id);
-  }, [tour, tourIndex]);
+  }, [tour, tourIndex, tourAutoPlay]);
 
   const select = useCallback(
     (id: string | null) => {
+      if (travel.active || travel.request === "start") return;
       setSelectedId(id);
-      if (id === null || TOUR[tourIndex] !== id) setTour(false);
+      if (id === null || TOUR_STOPS[tourIndex]?.id !== id) setTour(false);
       if (id === null && welcome) setWelcome(false);
     },
     [tourIndex, welcome],
@@ -180,6 +190,7 @@ export default function App() {
   const handleSelect = useCallback(
     (id: string | null) => {
       setWelcome(false);
+      setFlyPickerOpen(false);
       select(id);
     },
     [select],
@@ -189,13 +200,8 @@ export default function App() {
     setWelcome(false);
     setTour(false);
     setSkyView(false);
-    const pin: PinnedLocation = {
-      name: city.name,
-      subtitle: `${city.country} · ${Math.abs(city.lat).toFixed(2)}°${city.lat >= 0 ? "N" : "S"}, ${Math.abs(city.lon).toFixed(2)}°${city.lon >= 0 ? "E" : "W"}`,
-      lat: city.lat,
-      lon: city.lon,
-      cityId: city.id,
-    };
+    setFlyPickerOpen(false);
+    const pin = cityToPin(city);
     setPinnedLocation(pin);
     setSelectedId("earth");
     window.setTimeout(() => requestFocusPin(), 180);
@@ -213,6 +219,7 @@ export default function App() {
     setWelcome(false);
     setTour(false);
     setSkyView(false);
+    setFlyPickerOpen(false);
 
     if (!navigator.geolocation) {
       pinCity(guessCityFromTimezone());
@@ -237,6 +244,87 @@ export default function App() {
     );
   }, [pinCity]);
 
+  const startTravel = useCallback(
+    (destId: string) => {
+      // Auto-pin the user's detected city if they haven't pinned a spot yet, so flight never fails
+      let pin = pinnedLocation;
+      if (!pin) {
+        pin = cityToPin(guessCityFromTimezone());
+        setPinnedLocation(pin);
+        viewport.pinnedLocation = pin;
+      }
+      if (destId === "earth") {
+        setSelectedId("earth");
+        requestFocusPin();
+        return;
+      }
+      const plan = planTravel(destId, pin);
+      if (!plan) return;
+      setWelcome(false);
+      setTour(false);
+      setSkyView(false);
+      setFlyPickerOpen(false);
+      setJourney(plan);
+      setSelectedId(destId);
+      travel.destId = destId;
+      travel.request = "start";
+    },
+    [pinnedLocation],
+  );
+
+  const abortTravel = useCallback(() => {
+    travel.request = "abort";
+    setJourney(null);
+  }, []);
+
+  const dismissTravel = useCallback(() => {
+    travel.done = false;
+    travel.hasArc = false;
+    setJourney(null);
+  }, []);
+
+  const returnHome = useCallback(() => {
+    travel.done = false;
+    travel.hasArc = false;
+    setJourney(null);
+    setSelectedId("earth");
+    window.setTimeout(() => requestFocusPin(), 120);
+  }, []);
+
+  const handleTourAction = useCallback(
+    (kind: TourActionKind) => {
+      if (kind === "speed-fast") {
+        setLive(false);
+        setPaused(false);
+        setSpeed(22);
+      } else if (kind === "speed-live") {
+        setLive(true);
+        setPaused(false);
+        sim.days = dateToDays(new Date());
+      } else if (kind === "starlight-on") {
+        setStarlight(true);
+      } else if (kind === "atlas-on") {
+        setStarlight(false);
+      } else if (kind === "night-side") {
+        setStarlight(true);
+        requestCameraPreset("nightSide");
+      } else if (kind === "ring-edge") {
+        requestCameraPreset("ringEdge");
+      } else if (kind === "pole-view") {
+        requestCameraPreset("poleView");
+      } else if (kind === "overview-look") {
+        requestCameraPreset("overviewLook");
+      } else if (kind === "constellations") {
+        setStarlight(true);
+        setShowConstellations(true);
+        setShowLabels(true);
+      } else if (kind === "locate-earth") {
+        handleLocateMe();
+      }
+    },
+    [handleLocateMe],
+  );
+
   const navigate = useCallback((dir: number) => {
     setSelectedId((cur) => {
       const i = allBodies.findIndex((b) => b.id === cur);
@@ -250,25 +338,30 @@ export default function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
-        if (skyView) setSkyView(false);
+        if (travel.active) abortTravel();
+        else if (journey) dismissTravel();
+        else if (skyView) setSkyView(false);
         else {
           setSelectedId(null);
           setTour(false);
+          setFlyPickerOpen(false);
         }
       } else if (e.key === " ") {
         e.preventDefault();
         setPaused((p) => !p);
       } else if (e.key === "ArrowRight") {
         setWelcome(false);
-        navigate(1);
+        if (tour) setTourIndex((i) => (i + 1) % TOUR_STOPS.length);
+        else navigate(1);
       } else if (e.key === "ArrowLeft") {
         setWelcome(false);
-        navigate(-1);
+        if (tour) setTourIndex((i) => (i - 1 + TOUR_STOPS.length) % TOUR_STOPS.length);
+        else navigate(-1);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, skyView]);
+  }, [navigate, skyView, tour, journey, abortTravel, dismissTravel]);
 
   const goNow = useCallback(() => {
     sim.days = dateToDays(new Date());
@@ -282,6 +375,7 @@ export default function App() {
     }
     setSelectedId(null);
     setTour(false);
+    setFlyPickerOpen(false);
     requestReset();
   }, [skyView]);
 
@@ -292,6 +386,7 @@ export default function App() {
     }
     setTour(false);
     setSelectedId(null);
+    setFlyPickerOpen(false);
     setSkyView(true);
   }, [pinnedLocation, handleLocateMe]);
 
@@ -302,6 +397,7 @@ export default function App() {
   }, []);
 
   const effectiveStarlight = skyView || starlight;
+  const hideSidebarDetails = !!journey; // Clear view while flying!
 
   return (
     <div
@@ -350,7 +446,7 @@ export default function App() {
         )}
       />
 
-      {/* top-right mode switcher + Sky View status */}
+      {/* top-right mode switcher + Sky View exit */}
       <div className="absolute right-3 top-3 z-20 flex items-center gap-2 sm:right-4 sm:top-4">
         {!skyView ? (
           <div
@@ -414,101 +510,186 @@ export default function App() {
         </div>
       )}
 
-      {/* left column: brand, search, info */}
-      <div className="absolute left-3 top-3 z-20 flex w-[min(92vw,362px)] flex-col gap-2.5 sm:left-4 sm:top-4">
-        <SearchBar
-          onSelect={handleSelect}
-          onSelectCity={pinCity}
-          onLocateMe={handleLocateMe}
-          onTour={() => {
-            setWelcome(false);
-            setSkyView(false);
-            setTour((t) => !t);
-            if (!tour) setTourIndex(0);
-          }}
-          touring={tour}
-          locating={locating}
-          starlight={effectiveStarlight}
-        />
-        {entry && (
-          <InfoPanel
-            entry={entry}
-            onClose={() => select(null)}
-            onNavigate={handleSelect}
-            onRecenter={requestRecenter}
-            starlight={effectiveStarlight}
-            pinnedLocation={pinnedLocation}
-            onLocateMe={handleLocateMe}
+      {/* left column: brand, search, TourPanel OR InfoPanel (hidden during live flight for clear view) */}
+      <div className="absolute left-3 top-3 z-20 flex w-[min(90vw,348px)] flex-col gap-2.5 sm:left-4 sm:top-4">
+        <div className={cn(journey && "hidden md:block")}>
+          <SearchBar
+            onSelect={handleSelect}
             onSelectCity={pinCity}
-            onFocusPin={() => {
-              setSelectedId("earth");
-              window.setTimeout(() => requestFocusPin(), 120);
+            onLocateMe={handleLocateMe}
+            onTour={() => {
+              setWelcome(false);
+              setSkyView(false);
+              dismissTravel();
+              setTourAutoPlay(true);
+              setTourFactsOpen(false);
+              setTour((t) => !t);
+              if (!tour) setTourIndex(0);
             }}
-            onEnterSkyView={enterSkyView}
-            skyView={skyView}
+            touring={tour}
+            locating={locating}
+            starlight={effectiveStarlight}
           />
+        </div>
+
+        {!hideSidebarDetails && tour && !tourFactsOpen && (
+          <SwipePanel
+            key={`tour-${tourIndex}`}
+            tabLabel="Tour"
+            tabIcon="route"
+            starlight={effectiveStarlight}
+          >
+            <TourPanel
+              index={tourIndex}
+              autoPlay={tourAutoPlay}
+              setAutoPlay={setTourAutoPlay}
+              onSelectIndex={(i) => {
+                setTourIndex(i);
+                setTourAutoPlay(false);
+              }}
+              onNext={() => {
+                setTourIndex((i) => (i + 1) % TOUR_STOPS.length);
+              }}
+              onPrev={() => {
+                setTourIndex((i) => (i - 1 + TOUR_STOPS.length) % TOUR_STOPS.length);
+              }}
+              onExit={() => setTour(false)}
+              onAction={handleTourAction}
+              onOpenFieldGuide={() => setTourFactsOpen(true)}
+              onTravelHere={startTravel}
+              starlight={effectiveStarlight}
+            />
+          </SwipePanel>
+        )}
+
+        {!hideSidebarDetails && entry && (!tour || tourFactsOpen) && (
+          <div className="flex flex-col gap-1.5">
+            {tour && tourFactsOpen && (
+              <button
+                onClick={() => setTourFactsOpen(false)}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold shadow-sm backdrop-blur-xl transition",
+                  effectiveStarlight
+                    ? "border-white/15 bg-slate-900/85 text-sky-300 hover:bg-slate-900"
+                    : "border-slate-200 bg-white/95 text-sky-700 hover:bg-white",
+                )}
+              >
+                <Icon name="prev" size={13} />
+                Back to Guided Tour
+              </button>
+            )}
+            <SwipePanel
+              key={`info-${entry.id}`}
+              tabLabel={entry.name}
+              tabIcon="info"
+              starlight={effectiveStarlight}
+            >
+              <InfoPanel
+                entry={entry}
+                onClose={() => {
+                  if (tour) setTourFactsOpen(false);
+                  else select(null);
+                }}
+                onNavigate={handleSelect}
+                onRecenter={requestRecenter}
+                starlight={effectiveStarlight}
+                pinnedLocation={pinnedLocation}
+                onLocateMe={handleLocateMe}
+                onSelectCity={pinCity}
+                onFocusPin={() => {
+                  setSelectedId("earth");
+                  window.setTimeout(() => requestFocusPin(), 120);
+                }}
+                onEnterSkyView={enterSkyView}
+                skyView={skyView}
+                onTravel={startTravel}
+                canTravel={!skyView}
+              />
+            </SwipePanel>
+          </div>
         )}
       </div>
 
-      {/* bottom centre: tour pill / earth pin hint + jump rail */}
-      {!skyView && (
+      {/* bottom centre: Earth pin quick action bar + jump rail (hidden during active travel/skyView) */}
+      {!skyView && !journey && (
         <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 hidden -translate-x-1/2 flex-col items-center gap-2 md:flex">
-          {tour && (
-            <div
-              className={cn(
-                "animate-rise pointer-events-auto flex items-center gap-2.5 rounded-full border px-3 py-1.5 shadow-[0_12px_40px_-22px_rgba(15,23,42,0.5)] backdrop-blur-xl",
-                starlight
-                  ? "border-white/15 bg-slate-900/90 text-white"
-                  : "border-slate-200/90 bg-white/95 text-slate-800",
-              )}
-            >
-              <Icon name="route" size={14} className="shrink-0 text-slate-400" />
-              <span className="text-[11.5px] font-semibold">
-                Guided tour · {tourIndex + 1}/{TOUR.length}
-              </span>
-              <span className="text-[11.5px] text-slate-400">{entry?.name}</span>
-              <button
-                onClick={() => setTourIndex((i) => (i + 1) % TOUR.length)}
-                className="rounded-full bg-slate-500/15 p-1 transition hover:bg-slate-500/25"
-                title="Next stop"
-              >
-                <Icon name="next" size={13} />
-              </button>
-              <button
-                onClick={() => setTour(false)}
-                className="rounded-full bg-slate-500/15 p-1 transition hover:bg-slate-500/25"
-                title="Stop tour"
-              >
-                <Icon name="close" size={13} />
-              </button>
-            </div>
-          )}
           {!tour && selectedId === "earth" && (
-            <div
-              className={cn(
-                "animate-fade pointer-events-auto flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium shadow-sm backdrop-blur-xl",
-                starlight
-                  ? "border-white/15 bg-slate-900/80 text-slate-200"
-                  : "border-slate-200 bg-white/90 text-slate-600",
-              )}
-            >
-              <Icon name="pin" size={12} className="text-rose-500" />
-              <span>Click anywhere on the 3D Earth globe to place your location pin</span>
-              {pinnedLocation && (
-                <button
-                  onClick={enterSkyView}
-                  className="ml-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-sky-500"
+            <div className="pointer-events-auto relative flex flex-col items-center gap-2">
+              {flyPickerOpen && pinnedLocation && (
+                <div
+                  className={cn(
+                    "animate-rise flex max-w-[min(64vw,660px)] flex-wrap items-center justify-center gap-1.5 rounded-2xl border p-2.5 shadow-xl backdrop-blur-xl",
+                    effectiveStarlight
+                      ? "border-white/15 bg-slate-900/92 text-white"
+                      : "border-slate-200/90 bg-white/95 text-slate-900",
+                  )}
                 >
-                  Open Sky View
-                </button>
+                  <span className="mr-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                    Launch from {pinnedLocation.name} to:
+                  </span>
+                  {[
+                    { id: "moon", name: "Moon" },
+                    { id: "mars", name: "Mars" },
+                    { id: "jupiter", name: "Jupiter" },
+                    { id: "saturn", name: "Saturn" },
+                    { id: "neptune", name: "Neptune" },
+                    { id: "sun", name: "Sun" },
+                    { id: "sirius", name: "Sirius ★" },
+                    { id: "alphacen", name: "Alpha Centauri ★" },
+                    { id: "polaris", name: "Polaris ★" },
+                  ].map((d) => (
+                    <button
+                      key={d.id}
+                      onClick={() => startTravel(d.id)}
+                      className="rounded-full bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-indigo-500"
+                    >
+                      {d.name}
+                    </button>
+                  ))}
+                </div>
               )}
+
+              <div
+                className={cn(
+                  "animate-fade flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-medium shadow-sm backdrop-blur-xl",
+                  effectiveStarlight
+                    ? "border-white/15 bg-slate-900/85 text-slate-200"
+                    : "border-slate-200 bg-white/94 text-slate-700",
+                )}
+              >
+                <Icon name="pin" size={12} className="text-rose-500" />
+                <span>
+                  {pinnedLocation
+                    ? `Pinned: ${pinnedLocation.name} · click Earth anywhere to move pin`
+                    : "Click anywhere on Earth to pin your location"}
+                </span>
+                {pinnedLocation && (
+                  <>
+                    <button
+                      onClick={enterSkyView}
+                      className="ml-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-sky-500"
+                    >
+                      Look Up (Sky View)
+                    </button>
+                    <button
+                      onClick={() => setFlyPickerOpen((v) => !v)}
+                      className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-indigo-500"
+                    >
+                      Fly to Space ▾
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
-          <ChipRail
-            selectedId={selectedId}
-            onSelect={handleSelect}
-            starlight={effectiveStarlight}
-          />
+
+          {!tour && (
+            <ChipRail
+              selectedId={selectedId}
+              onSelect={handleSelect}
+              starlight={effectiveStarlight}
+            />
+          )}
         </div>
       )}
 
@@ -549,6 +730,27 @@ export default function App() {
         />
       </div>
 
+      {journey && (
+        <TravelHUD
+          plan={journey}
+          starlight={effectiveStarlight}
+          onAbort={abortTravel}
+          onDismiss={dismissTravel}
+          onReturn={returnHome}
+          onOpenGuide={() => {
+            const dest = journey.destId;
+            dismissTravel();
+            setSelectedId(dest);
+          }}
+          onNextTrip={() => {
+            dismissTravel();
+            setSelectedId("earth");
+            setFlyPickerOpen(true);
+            window.setTimeout(() => requestFocusPin(), 120);
+          }}
+        />
+      )}
+
       {welcome && (
         <Welcome
           onStart={() => {
@@ -558,8 +760,9 @@ export default function App() {
           onLocate={handleLocateMe}
           onTour={() => {
             setWelcome(false);
-            setTour(true);
+            setTourAutoPlay(true);
             setTourIndex(0);
+            setTour(true);
           }}
         />
       )}

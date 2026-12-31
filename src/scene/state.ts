@@ -25,6 +25,7 @@ export const viewport = {
   pinnedPinWorld: new THREE.Vector3(),
   hasPinnedPinWorld: false,
   pinnedLocation: null as PinnedLocation | null,
+  tourOrbit: false,
   request: null as
     | null
     | "in"
@@ -33,7 +34,11 @@ export const viewport = {
     | "recenter"
     | "focusPin"
     | "enterSky"
-    | "exitSky",
+    | "exitSky"
+    | "ringEdge"
+    | "poleView"
+    | "nightSide"
+    | "overviewLook",
 };
 
 export const requestZoomIn = () => (viewport.request = "in");
@@ -41,3 +46,8 @@ export const requestZoomOut = () => (viewport.request = "out");
 export const requestReset = () => (viewport.request = "reset");
 export const requestRecenter = () => (viewport.request = "recenter");
 export const requestFocusPin = () => (viewport.request = "focusPin");
+export const requestCameraPreset = (
+  preset: "ringEdge" | "poleView" | "nightSide" | "overviewLook",
+) => {
+  viewport.request = preset;
+};

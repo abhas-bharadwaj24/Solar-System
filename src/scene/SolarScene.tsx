@@ -32,6 +32,7 @@ import {
   starFlareTexture,
 } from "@/scene/procedural";
 import { sim, viewport } from "@/scene/state";
+import { travel, travelFrame } from "@/scene/travel";
 
 const TAU = Math.PI * 2;
 const D2R = Math.PI / 180;
@@ -1743,6 +1744,246 @@ function LocalSkyView({
   );
 }
 
+/* ------------------------------------------------- 3d flight arc & probe */
+
+const ARC_SAMPLES = 120;
+const TRAIL_SAMPLES = 40;
+const arcTargetQ = new THREE.Quaternion();
+const arcUp = new THREE.Vector3(0, 0, 1);
+const tourYAxis = new THREE.Vector3(0, 1, 0);
+const markerLook = new THREE.Vector3();
+
+/** Glowing trace path + comet trail + explorer craft + destination beacon. */
+function TravelCraftAndArc({ starlight }: { starlight: boolean }) {
+  const groupRef = useRef<THREE.Group>(null);
+  const craftRef = useRef<THREE.Group>(null);
+  const flareRef = useRef<THREE.Sprite>(null);
+  const markerRef = useRef<THREE.Group>(null);
+  const markerRingRef = useRef<THREE.Mesh>(null);
+
+  const flareTex = useMemo(
+    () =>
+      glowTexture(
+        [
+          [0, "rgba(255,255,255,1)"],
+          [0.25, "rgba(56,189,248,0.85)"],
+          [0.65, "rgba(14,165,233,0.2)"],
+          [1, "rgba(14,165,233,0)"],
+        ],
+        "thruster",
+        128,
+      ),
+    [],
+  );
+
+  // Full trace path with per-vertex alpha (bright glow at the craft head)
+  const { arcObj, arcGeo } = useMemo(() => {
+    const positions = new Float32Array((ARC_SAMPLES + 1) * 3);
+    const alphas = new Float32Array(ARC_SAMPLES + 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    g.setAttribute("aAlpha", new THREE.BufferAttribute(alphas, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uColor: { value: new THREE.Color("#38bdf8") },
+        uOpacity: { value: 0.85 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        varying float vA;
+        void main() {
+          vA = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vA;
+        void main() {
+          gl_FragColor = vec4(uColor, vA * uOpacity);
+        }`,
+    });
+    const obj = new THREE.Line(g, mat);
+    obj.frustumCulled = false;
+    return { arcObj: obj, arcGeo: g };
+  }, []);
+
+  // Comet trail behind the craft (additive glow)
+  const { trailObj, trailGeo } = useMemo(() => {
+    const positions = new Float32Array(TRAIL_SAMPLES * 3);
+    const alphas = new Float32Array(TRAIL_SAMPLES);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    g.setAttribute("aAlpha", new THREE.BufferAttribute(alphas, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { uColor: { value: new THREE.Color("#7dd3fc") } },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        varying float vA;
+        void main() {
+          vA = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        varying float vA;
+        void main() {
+          gl_FragColor = vec4(uColor, vA);
+        }`,
+    });
+    const obj = new THREE.Line(g, mat);
+    obj.frustumCulled = false;
+    return { trailObj: obj, trailGeo: g };
+  }, []);
+
+  useFrame(({ camera }) => {
+    const g = groupRef.current;
+    if (!g) return;
+    const show = (travel.active || travel.done) && travel.hasArc && travel.showPath;
+    g.visible = show;
+    if (!show) return;
+
+    const a = travel.s0;
+    const b = travel.ctrl;
+    const c = travel.dStop;
+    const headT = travel.headT;
+    const now = performance.now();
+
+    // Full trace path vertices + alpha glow centered on the craft head
+    const attr = arcGeo.attributes.position as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const alphaAttr = arcGeo.attributes.aAlpha as THREE.BufferAttribute;
+    const aArr = alphaAttr.array as Float32Array;
+    for (let i = 0; i <= ARC_SAMPLES; i++) {
+      const t = i / ARC_SAMPLES;
+      const u = 1 - t;
+      arr[i * 3] = u * u * a.x + 2 * u * t * b.x + t * t * c.x;
+      arr[i * 3 + 1] = u * u * a.y + 2 * u * t * b.y + t * t * c.y;
+      arr[i * 3 + 2] = u * u * a.z + 2 * u * t * b.z + t * t * c.z;
+      // faint full path + bright glow near the head
+      const d = t - headT;
+      aArr[i] = 0.16 + 0.84 * Math.exp(-(d * d) / 0.012);
+    }
+    attr.needsUpdate = true;
+    alphaAttr.needsUpdate = true;
+    const arcMat = arcObj.material as THREE.ShaderMaterial;
+    arcMat.uniforms.uColor.value.set(starlight ? "#38bdf8" : "#0284c7");
+    arcMat.uniforms.uOpacity.value = travel.done ? 0.5 : 0.9;
+
+    // Comet trail: sample the curve just behind the head, fading to the tail
+    const tAttr = trailGeo.attributes.position as THREE.BufferAttribute;
+    const tArr = tAttr.array as Float32Array;
+    const tAlphaAttr = trailGeo.attributes.aAlpha as THREE.BufferAttribute;
+    const tAArr = tAlphaAttr.array as Float32Array;
+    const span = 0.055;
+    for (let i = 0; i < TRAIL_SAMPLES; i++) {
+      const f = i / (TRAIL_SAMPLES - 1); // 0 tail -> 1 head
+      const t = Math.max(0, headT - span * (1 - f));
+      const u = 1 - t;
+      tArr[i * 3] = u * u * a.x + 2 * u * t * b.x + t * t * c.x;
+      tArr[i * 3 + 1] = u * u * a.y + 2 * u * t * b.y + t * t * c.y;
+      tArr[i * 3 + 2] = u * u * a.z + 2 * u * t * b.z + t * t * c.z;
+      tAArr[i] = f * f * (travel.done ? 0.25 : 0.9);
+    }
+    tAttr.needsUpdate = true;
+    tAlphaAttr.needsUpdate = true;
+
+    // Explorer craft
+    if (craftRef.current) {
+      craftRef.current.position.copy(travel.craftPos);
+      arcTargetQ.setFromUnitVectors(arcUp, travel.craftDir);
+      craftRef.current.quaternion.copy(arcTargetQ);
+      const distCam = camera.position.distanceTo(travel.craftPos);
+      const scale = THREE.MathUtils.clamp(distCam * 0.052, 0.09, 0.45);
+      craftRef.current.scale.setScalar(scale);
+    }
+    if (flareRef.current) {
+      const pulse = 1 + 0.18 * Math.sin(now * 0.015);
+      flareRef.current.scale.setScalar((travel.done ? 0.55 : 1.15) * pulse);
+    }
+
+    // Destination beacon: pulsing billboard ring + vertical light beam
+    if (markerRef.current && markerRingRef.current) {
+      const destPos = travel.destId ? viewport.positions[travel.destId] : undefined;
+      if (destPos) {
+        markerRef.current.position.copy(destPos);
+        const destR = viewport.focusRadius[travel.destId!] ?? 2;
+        const pulse = 1 + 0.12 * Math.sin(now * 0.004);
+        markerRef.current.scale.setScalar(destR * 2.1 * pulse);
+        markerLook.copy(camera.position);
+        markerRef.current.lookAt(markerLook);
+        const ringMat = markerRingRef.current.material as THREE.MeshBasicMaterial;
+        ringMat.opacity = travel.done ? 0.5 : 0.75;
+      }
+    }
+  });
+
+  return (
+    <group ref={groupRef} visible={false}>
+      <primitive object={arcObj} />
+      <primitive object={trailObj} />
+
+      {/* Destination beacon */}
+      <group ref={markerRef}>
+        <mesh ref={markerRingRef} raycast={() => null}>
+          <ringGeometry args={[0.82, 1.0, 64]} />
+          <meshBasicMaterial
+            color="#38bdf8"
+            transparent
+            opacity={0.75}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+        <mesh raycast={() => null}>
+          <ringGeometry args={[1.12, 1.16, 64]} />
+          <meshBasicMaterial
+            color="#7dd3fc"
+            transparent
+            opacity={0.3}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Explorer craft */}
+      <group ref={craftRef}>
+        <mesh raycast={() => null}>
+          <cylinderGeometry args={[0.14, 0.18, 0.42, 8]} />
+          <meshStandardMaterial color="#f59e0b" metalness={0.65} roughness={0.3} />
+        </mesh>
+        <mesh position={[0, 0, 0.25]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+          <coneGeometry args={[0.2, 0.16, 16]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.4} roughness={0.35} />
+        </mesh>
+        <mesh position={[0.62, 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.92, 0.02, 0.32]} />
+          <meshStandardMaterial color="#1d4ed8" metalness={0.5} roughness={0.25} />
+        </mesh>
+        <mesh position={[-0.62, 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.92, 0.02, 0.32]} />
+          <meshStandardMaterial color="#1d4ed8" metalness={0.5} roughness={0.25} />
+        </mesh>
+        <sprite ref={flareRef} position={[0, 0, -0.34]} scale={1.0} raycast={() => null}>
+          <spriteMaterial
+            map={flareTex}
+            transparent
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </sprite>
+      </group>
+    </group>
+  );
+}
+
 /* ---------------------------------------------------------- camera rig */
 
 function CameraRig({
@@ -1768,10 +2009,29 @@ function CameraRig({
   });
   const desired = useMemo(() => new THREE.Vector3(), []);
   const focusV = useMemo(() => new THREE.Vector3(), []);
+  const userInteracting = useRef(false);
 
   useEffect(() => {
     viewport.camera = camera;
   }, [camera]);
+
+  useEffect(() => {
+    const c = controlsRef.current;
+    if (!c || typeof c.addEventListener !== "function") return;
+    const onStart = () => {
+      userInteracting.current = true;
+      st.current.transitioning = false;
+    };
+    const onEnd = () => {
+      userInteracting.current = false;
+    };
+    c.addEventListener("start", onStart);
+    c.addEventListener("end", onEnd);
+    return () => {
+      c.removeEventListener("start", onStart);
+      c.removeEventListener("end", onEnd);
+    };
+  }, [controlsRef]);
 
   useFrame((_, dt) => {
     const c = controlsRef.current;
@@ -1779,12 +2039,27 @@ function CameraRig({
     const s = st.current;
     const step = Math.min(dt, 0.05);
 
+    // Interstellar/interplanetary flight owns the camera while active
+    if (travelFrame(camera, c, dt)) return;
+    if (travel.resume) {
+      s.prev = travel.resume.prev;
+      s.lastFocus.copy(travel.resume.focus);
+      s.transitioning = false;
+      travel.resume = null;
+    }
+
+    const focusId = selectedId && viewport.positions[selectedId] ? selectedId : null;
+    focusV.copy(focusId ? viewport.positions[focusId] : ORIGIN);
+    const rad = focusId ? (viewport.focusRadius[focusId] ?? 2) : 130;
+    const minDist = focusId ? Math.max(rad * 1.45 + 0.25, 0.9) : 16;
+    if ("minDistance" in c) c.minDistance = minDist;
+
     if (viewport.request) {
       if (viewport.request === "in" || viewport.request === "out") {
         const dir = tmpV.copy(camera.position).sub(c.target);
         const len = THREE.MathUtils.clamp(
           dir.length() * (viewport.request === "in" ? 0.68 : 1.46),
-          1.45,
+          minDist,
           470,
         );
         dir.setLength(len);
@@ -1804,20 +2079,40 @@ function CameraRig({
         s.transitioning = true;
         s.timer = 0;
         s.offset.copy(outward).multiplyScalar(3.6);
+      } else if (viewport.request === "nightSide" && viewport.positions.earth) {
+        // Swing around to Earth's dark hemisphere away from Sun (Sun is at origin)
+        const earthPos = viewport.positions.earth;
+        const away = tmpV2.copy(earthPos).normalize();
+        away.y += 0.22;
+        away.normalize();
+        s.prev = "earth";
+        s.transitioning = true;
+        s.timer = 0;
+        s.offset.copy(away).multiplyScalar(3.3);
+      } else if (viewport.request === "ringEdge") {
+        // Look nearly along Saturn's ring plane so its paper-thin profile shines
+        s.transitioning = true;
+        s.timer = 0;
+        s.offset.set(rad * 3.8, rad * 0.28, rad * 3.2);
+      } else if (viewport.request === "poleView") {
+        // Look straight at Uranus's 98°-tilted pole & bullseye rings
+        s.transitioning = true;
+        s.timer = 0;
+        s.offset.set(0, 0.4, rad * 4.4);
+      } else if (viewport.request === "overviewLook") {
+        s.transitioning = true;
+        s.timer = 0;
+        s.offset.set(18, 72, 138);
       } else {
         s.prev = "__reset__";
       }
       viewport.request = null;
     }
 
-    const focusId = selectedId && viewport.positions[selectedId] ? selectedId : null;
-    focusV.copy(focusId ? viewport.positions[focusId] : ORIGIN);
-
     if (focusId !== s.prev) {
       s.prev = focusId;
       s.transitioning = true;
       s.timer = 0;
-      const rad = focusId ? (viewport.focusRadius[focusId] ?? 2) : 130;
       const dir = tmpV.copy(camera.position).sub(focusV);
       if (dir.lengthSq() < 1e-6) dir.set(0.5, 0.35, 1);
       dir.normalize();
@@ -1846,6 +2141,12 @@ function CameraRig({
       const delta = tmpV.copy(focusV).sub(s.lastFocus);
       camera.position.add(delta);
       c.target.copy(focusV);
+      // Gentle cinematic glide around the world during Guided Tour when idle
+      if (viewport.tourOrbit && focusId && !userInteracting.current) {
+        const rel = tmpV2.copy(camera.position).sub(focusV);
+        rel.applyAxisAngle(tourYAxis, step * 0.14);
+        camera.position.copy(focusV).add(rel);
+      }
     }
     s.lastFocus.copy(focusV);
     c.update();
@@ -1897,7 +2198,7 @@ function SceneContents({
   });
 
   useEffect(() => {
-    (window as unknown as { __solar: unknown }).__solar = { sim, viewport };
+    (window as unknown as { __solar: unknown }).__solar = { sim, viewport, travel };
   }, []);
 
   if (skyView && pinnedLocation) {
@@ -1984,6 +2285,8 @@ function SceneContents({
         />
       ))}
 
+      <TravelCraftAndArc starlight={starlight} />
+
       <OrbitControls
         ref={controlsRef}
         makeDefault
@@ -1992,7 +2295,7 @@ function SceneContents({
         rotateSpeed={0.55}
         zoomSpeed={0.75}
         enablePan={false}
-        minDistance={1.45}
+        minDistance={0.9}
         maxDistance={470}
       />
       <CameraRig controlsRef={controlsRef} selectedId={selectedId} />

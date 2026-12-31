@@ -11,6 +11,16 @@ import { sim } from "@/scene/state";
 import { cn } from "@/utils/cn";
 
 const MILLION_KM_PER_AU = 149.598;
+const QUICK_DESTS = [
+  { id: "moon", name: "The Moon" },
+  { id: "mars", name: "Mars" },
+  { id: "jupiter", name: "Jupiter" },
+  { id: "saturn", name: "Saturn" },
+  { id: "sun", name: "The Sun" },
+  { id: "sirius", name: "Sirius" },
+  { id: "alphacen", name: "Alpha Centauri" },
+];
+
 const QUICK_CITIES = ["city-nyc", "city-london", "city-mumbai", "city-tokyo", "city-sydney"]
   .map((id) => WORLD_CITIES.find((c) => c.id === id)!)
   .filter(Boolean);
@@ -54,7 +64,11 @@ export function InfoPanel({
   onFocusPin,
   onEnterSkyView,
   skyView,
+  onTravel,
+  canTravel,
 }: {
+  onTravel: (id: string) => void;
+  canTravel: boolean;
   entry: Entry;
   onClose: () => void;
   onNavigate: (id: string) => void;
@@ -131,18 +145,20 @@ export function InfoPanel({
           starlight ? "border-white/10" : "border-slate-100",
         )}
       >
-        <button
-          onClick={onClose}
-          className={cn(
-            "absolute right-3 top-3 rounded-full p-1.5 transition",
-            starlight
-              ? "text-slate-400 hover:bg-white/10 hover:text-white"
-              : "text-slate-400 hover:bg-slate-100 hover:text-slate-700",
-          )}
-          aria-label="Close"
-        >
-          <Icon name="close" size={15} />
-        </button>
+        <div className="absolute right-3 top-3 flex items-center gap-1">
+          <button
+            onClick={onClose}
+            className={cn(
+              "rounded-full p-1.5 transition",
+              starlight
+                ? "text-slate-400 hover:bg-white/10 hover:text-white"
+                : "text-slate-400 hover:bg-slate-100 hover:text-slate-700",
+            )}
+            aria-label="Close"
+          >
+            <Icon name="close" size={15} />
+          </button>
+        </div>
         <div className="flex items-start gap-3.5 pr-8">
           <div
             className="h-14 w-14 shrink-0 rounded-full ring-1 ring-slate-900/10"
@@ -202,6 +218,14 @@ export function InfoPanel({
               )}
             >
               <Icon name="crosshair" size={11} /> Recenter view
+            </button>
+          )}
+          {canTravel && entry.id !== "earth" && (
+            <button
+              onClick={() => onTravel(entry.id)}
+              className="flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-[10px] font-semibold text-white transition hover:bg-indigo-500"
+            >
+              <Icon name="route" size={11} /> Fly from {pinnedLocation ? pinnedLocation.name : "Earth"}
             </button>
           )}
         </div>
@@ -391,6 +415,41 @@ export function InfoPanel({
               ))}
             </div>
           </div>
+        )}
+
+        {entry.id === "earth" && pinnedLocation && canTravel && (
+          <section
+            className={cn(
+              "mt-4 rounded-2xl border p-3.5",
+              starlight
+                ? "border-indigo-400/25 bg-indigo-950/35 text-slate-100"
+                : "border-indigo-200/80 bg-indigo-50/70 text-slate-800",
+            )}
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-500 dark:text-indigo-300">
+              <Icon name="route" size={13} />
+              Fly into space from {pinnedLocation.name}
+            </div>
+            <p
+              className={cn(
+                "mt-1 text-[11.5px] leading-relaxed",
+                starlight ? "text-slate-300" : "text-slate-600",
+              )}
+            >
+              Launch from this spot and follow a live trajectory through space to any planet or star:
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUICK_DESTS.map((d) => (
+                <button
+                  key={d.id}
+                  onClick={() => onTravel(d.id)}
+                  className="rounded-full bg-indigo-600 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-indigo-500"
+                >
+                  {d.name}
+                </button>
+              ))}
+            </div>
+          </section>
         )}
 
         {/* stats */}

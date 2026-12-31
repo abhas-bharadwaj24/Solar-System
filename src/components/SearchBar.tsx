@@ -67,7 +67,7 @@ export function SearchBar({
   };
 
   return (
-    <div ref={box} className="w-[min(88vw,362px)]">
+    <div ref={box} className="w-full">
       <div
         className={cn(
           "flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-[0_8px_30px_-12px_rgba(15,23,42,0.35)] backdrop-blur-xl transition",
