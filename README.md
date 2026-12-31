@@ -2,6 +2,8 @@
 
 An interactive 3D map of the solar system that runs in your browser. Fly between planets, click any world or star to learn about it, travel through time, and look up at the sky from any point on Earth.
 
+**[Open the live map](https://solar-system-three-lyart.vercel.app)**
+
 ![Solar system overview in Shining Stars mode](shots/f4-starlight-overview.png)
 
 ## Features
@@ -12,9 +14,11 @@ An interactive 3D map of the solar system that runs in your browser. Fly between
 - **Earth locations:** search for a city, use your device's location, or click the globe to drop a pin.
 - **Sky View:** see the stars, constellations and planets from your pinned location.
 - **Two looks:** a bright Atlas view and a dark Shining Stars view with 2,055 catalogued stars.
-- **Guided tour:** 14 stops from the Sun to Polaris.
+- **Space flights:** launch from your pinned spot on Earth and follow a flight to another planet, the Moon, the Sun or a star, with facts along the way. You can pause, speed up or stop the flight.
+- **Guided tour:** 13 chapters from the Sun to Sirius, each with a short story, something to try and a quiz question. It moves on by itself, or you can step through it.
+- **Swipe-away panels:** slide the side panel off the screen for a clear view, then bring it back from the tab at the edge.
 
-Distances are compressed so that the outer planets fit on screen, so the map is not to scale.
+Distances are compressed so that the outer planets fit on screen, so the map is not to scale. Flights last seconds and are illustrative, not real spacecraft routes.
 
 ![Tokyo pinned on Earth at night](shots/f2-tokyo-night.png)
 
@@ -48,21 +52,31 @@ The build is bundled into a single file, `dist/index.html`.
 | Scroll | Zoom |
 | Click | Select a planet, region or star |
 | Click on Earth | Drop a location pin |
-| `←` / `→` | Previous or next object |
+| Swipe right on the side panel | Hide it |
+| Tap the edge tab, or press `[` | Hide or show the side panel |
+| `←` / `→` | Previous or next object, or tour chapter |
 | `Space` | Pause or resume time |
-| `Esc` | Close the panel or leave Sky View |
+| `Esc` | Stop a flight, leave Sky View, or close the panel or tour |
+
+## If the map doesn't appear
+
+The map needs WebGL 2, which browsers use to draw 3D graphics. If you see a notice about graphics acceleration:
+
+1. Turn on graphics (or hardware) acceleration in your browser's System settings.
+2. If it is already on, restart the browser fully by opening `chrome://restart` or `edge://restart`. Save your work in other tabs first.
+3. If the notice is still there, open `chrome://gpu` or `edge://gpu` and check the WebGL line.
 
 ## Location privacy
 
-Your browser asks for permission before sharing your location. If you decline, the app picks a city based on your time zone. The app code uses your location only to place the pin and does not send it anywhere.
+Your browser asks for permission before sharing your location. If you decline, the app picks a city based on your time zone. The app code uses your location only on your device, for the pin, Sky View and flights, and does not send it anywhere.
 
 ## Project structure
 
 ```text
 src/
-  components/   Search, info panel, time bar and other interface parts
-  data/         Planets, stars, constellations and cities
-  scene/        3D scene, orbit calculations and generated textures
+  components/   Search, info, tour and flight panels, and other interface parts
+  data/         Planets, stars, constellations, cities and tour chapters
+  scene/        3D scene, orbits, flights and generated textures
   assets/       Planet textures
 shots/          Screenshots
 *.mjs           Optional screenshot and image-analysis scripts
