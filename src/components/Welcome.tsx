@@ -28,8 +28,8 @@ export function Welcome({
   onTour: () => void;
 }) {
   return (
-    <div className="animate-fade absolute inset-0 z-40 flex items-center justify-center bg-slate-900/15 p-4 backdrop-blur-[3px]">
-      <div className="animate-rise w-[min(92vw,560px)] rounded-3xl border border-white/80 bg-white/94 p-6 shadow-[0_30px_80px_-30px_rgba(15,23,42,0.5)] backdrop-blur-2xl sm:p-8">
+    <div className="animate-fade absolute inset-0 z-40 flex overflow-y-auto bg-slate-900/15 p-4 backdrop-blur-[3px]">
+      <div className="animate-rise m-auto w-full max-w-[560px] rounded-3xl border border-white/80 bg-white/94 p-6 shadow-[0_30px_80px_-30px_rgba(15,23,42,0.5)] backdrop-blur-2xl sm:p-8">
         <div className="flex items-center gap-3">
           <div className="relative h-11 w-11 overflow-hidden rounded-full bg-gradient-to-br from-amber-300 via-orange-400 to-sky-500 shadow-inner">
             <span className="absolute left-1.5 top-3 h-3.5 w-3.5 rounded-full bg-white/90 blur-[1px]" />

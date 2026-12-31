@@ -17,9 +17,9 @@ function Notice({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div
       role="alert"
-      className="flex h-full items-center justify-center overflow-auto bg-slate-100 p-4"
+      className="flex h-full overflow-auto bg-slate-100 p-4"
     >
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-8">
+      <div className="m-auto w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-8">
         <p className="text-xs font-semibold text-slate-500">Solar Atlas</p>
         <h1 className="mt-1 text-xl font-bold text-slate-900">{title}</h1>
         <div className="mt-3 space-y-3 text-sm leading-relaxed text-slate-600">
