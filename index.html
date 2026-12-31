@@ -17,7 +17,16 @@
     <title>Solar Atlas · Interactive 3D Solar System</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Shown until the app starts; React replaces it. -->
+      <div
+        role="status"
+        style="display: flex; height: 100vh; align-items: center; justify-content: center; background: #eef2f7; color: #334155; font: 600 16px system-ui, sans-serif"
+      >
+        Loading the solar system…
+      </div>
+    </div>
+    <noscript>Solar Atlas needs JavaScript. Turn it on and reload the page.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
